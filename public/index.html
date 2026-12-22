@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Krikbuzz Live</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<style>
+[hidden]{display:none!important}
+body{margin:0;background:#eef3ee;color:#132a1e;font:16px/1.5 system-ui,sans-serif}main{max-width:40rem;margin:auto;padding:0 .75rem 2rem}
+header{background:#0f3d2a;color:#fff;padding:1rem;position:sticky;top:0}h1{font-size:1rem;margin:0}h2{font-size:1.1rem}
+#score{font:700 3.5rem/1.1 'Barlow Condensed',sans-serif;color:#ffd23f}
+nav{display:flex;gap:.25rem;margin:.75rem 0}nav button{flex:1}
+button,input{font:inherit;padding:.6rem;border:2px solid #0f3d2a;border-radius:6px;background:#fff;color:inherit}
+button[aria-pressed=true]{background:#0f3d2a;color:#fff}:focus-visible{outline:3px solid #c8332b;outline-offset:2px}
+form{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}input{flex:1;min-width:8rem}
+ul,ol{list-style:none;padding:0}li{border-bottom:1px solid #c6d5c9;padding:.45rem 0}li.w{color:#c8332b;font-weight:700}li.b{font-weight:700}
+#msg{color:#a3231c;min-height:1.5em}
+</style></head><body>
+<header><h1 id="title">Krikbuzz Live</h1><div aria-live="polite" aria-atomic="true"><div id="score">Loading…</div><div id="meta"></div></div><div id="net" role="status">Connecting…</div></header>
+<main>
+<nav aria-label="Sections"><button data-t="live" aria-pressed="true">Live</button><button data-t="predict" aria-pressed="false">Predict</button><button data-t="chat" aria-pressed="false">Chat</button><button data-t="ask" aria-pressed="false">Ask</button></nav>
+<div id="msg" role="alert"></div>
+<form id="auth" aria-label="Log in or sign up"><input name="name" placeholder="Name (sign up only)" aria-label="Name" autocomplete="name"><input name="email" type="email" placeholder="Email" aria-label="Email" required><input name="password" type="password" placeholder="Password" aria-label="Password" required minlength="6"><button value="login">Log in</button><button value="signup">Sign up</button></form>
+<section id="live"><div id="summary"></div><ol id="feed" aria-label="Ball by ball"><li id="empty">Waiting for the first ball.</li></ol></section>
+<section id="predict" hidden><h2 id="open">Predict the next over</h2><form id="pred"><button value="0-5">0-5 runs</button><button value="6-10">6-10 runs</button><button value="11+">11+ runs</button></form><h2>Leaderboard</h2><ol id="board"></ol></section>
+<section id="chat" hidden><ul id="msgs" aria-live="polite"></ul><form id="say"><input name="text" maxlength="200" aria-label="Message" placeholder="Cheer your side" required><button>Send</button></form></section>
+<section id="ask" hidden><form id="q"><input name="question" aria-label="Question" placeholder="Who is the top scorer?" required><button>Ask</button></form><p id="answer" aria-live="polite">Ask about the score, target or any player.</p></section>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+let token=localStorage.getItem('t'),last=0,open,game;
+const note=t=>$('#msg').textContent=t;
+function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+async function api(path,body){
+  const r=await fetch('/api'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',...(token&&{authorization:'Bearer '+token})},body:body&&JSON.stringify(body)});
+  const j=await r.json();if(!r.ok){if(r.status===401)$('#auth').hidden=false;throw Error(j.error)}return j}
+async function board(){const d=await api('/matches/demo/leaderboard');setOpen(d.open);
+  $('#board').replaceChildren(...(d.leaderboard.length?d.leaderboard.map((u,i)=>el('li',`${i+1}. ${u.name}: ${u.points} points`)):[el('li','No predictions yet. Make the first one.')]))}
+function setOpen(o){open=o;$('#open').textContent=`Predict innings ${o.innings}, over ${o.over}`}
+function chat(m){$('#msgs').append(el('li',`${m.name}: ${m.text}`));while($('#msgs').children.length>50)$('#msgs').firstChild.remove()}
+function summary(s){if(s)$('#summary').replaceChildren(el('h2','Innings summary'),el('p',s.text),...s.highlights.map(h=>el('li',h)))}
+function ball(b){
+  if(b.seq<=last)return;last=b.seq;setOpen(b.open);
+  if(b.game!==game){game=b.game;$('#feed').replaceChildren()}
+  $('#empty')?.remove();
+  $('#score').textContent=`${b.score.runs}/${b.score.wickets}`;
+  $('#meta').textContent=`${b.team}, ${b.score.overs} overs, run rate ${b.score.runRate}${b.target?', target '+b.target:''}`;
+  const li=el('li',`${b.score.overs}  ${b.commentary}`,b.wicket?'w':b.runs>=4?'b':'');li.id='b'+b.seq;li.dataset.o=b.score.overs;
+  $('#feed').prepend(li);while($('#feed').children.length>150)$('#feed').lastChild.remove()}
+function connect(){
+  const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?matchId=demo&since=${last}`);
+  ws.onopen=()=>{$('#net').textContent='Live';api('/matches/demo/chat').then(d=>{$('#msgs').replaceChildren();d.messages.forEach(chat);summary(d.summary)});board()};
+  ws.onclose=()=>{$('#net').textContent='Offline. Reconnecting…';setTimeout(connect,1000+Math.random()*2000)};
+  ws.onmessage=e=>{const m=JSON.parse(e.data);
+    if(m.type==='ball')ball(m);else if(m.type==='chat')chat(m);else if(m.type==='leaderboard')board();else if(m.type==='summary')summary(m);
+    else{const li=$('#b'+m.seq);if(li)li.textContent=`${li.dataset.o}  ${m.text}`}}}
+async function start(){try{const {matches:[m]}=await api('/matches');$('#title').textContent=m.title;$('#score').textContent='0/0';last=m.startSeq-1;connect()}
+  catch{$('#score').textContent='Can’t load';note('The server is unreachable. Retrying…');setTimeout(start,3000)}}
+function on(id,fn){$(id).onsubmit=async e=>{e.preventDefault();note('');try{await fn(Object.fromEntries(new FormData(e.target)),e.submitter.value,e.target)}catch(x){note(x.message)}}}
+on('#auth',async(d,a,f)=>{token=(await api('/auth/'+a,d)).token;localStorage.setItem('t',token);f.hidden=true});
+on('#pred',async(d,bucket)=>{const o=open;await api('/matches/demo/predictions',{innings:o.innings,over:o.over,bucket});note(`Saved ${bucket} for over ${o.over}`)});
+on('#say',async(d,a,f)=>{await api('/matches/demo/chat',d);f.reset()});
+on('#q',async d=>{$('#answer').textContent='Checking the scorebook…';$('#answer').textContent=(await api('/matches/demo/ask',d)).answer});
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{for(const x of document.querySelectorAll('nav button')){x.setAttribute('aria-pressed',x===b);$('#'+x.dataset.t).hidden=x!==b}};
+$('#auth').hidden=!!token;start();
+</script></body></html>
